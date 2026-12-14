@@ -1,5 +1,8 @@
 import "dotenv/config";
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
 import express from "express";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateFlashcards } from "./gemini.js";
@@ -62,11 +65,68 @@ function validateExportPayload(body) {
   };
 }
 
+function resolveEnvPath() {
+  const override = process.env.ENV_FILE_PATH?.trim();
+  return override || path.resolve(__dirname, "../.env");
+}
+
+async function upsertEnvApiKey(envPath, apiKey) {
+  let content = "";
+  try {
+    content = await fs.readFile(envPath, "utf8");
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  const keyLine = `GEMINI_API_KEY=${apiKey}`;
+  const pattern = /^\s*GEMINI_API_KEY\s*=.*$/m;
+  let nextContent;
+  if (pattern.test(content)) {
+    nextContent = content.replace(pattern, keyLine);
+  } else if (!content) {
+    nextContent = `${keyLine}\n`;
+  } else {
+    nextContent = `${content.replace(/\r?\n$/, "")}\n${keyLine}\n`;
+  }
+
+  await fs.writeFile(envPath, nextContent, { encoding: "utf8", mode: 0o600 });
+}
+
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     hasApiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
   });
+});
+
+app.post("/api/setup/api-key", async (req, res) => {
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    return res.status(409).json({
+      error: "GEMINI_API_KEY is already configured. Edit .env to change it.",
+    });
+  }
+
+  const rawKey = req.body?.apiKey;
+  if (typeof rawKey !== "string") {
+    return res.status(400).json({ error: "A valid apiKey string is required." });
+  }
+  const apiKey = rawKey.trim();
+  if (!apiKey || /[\r\n]/.test(apiKey)) {
+    return res.status(400).json({ error: "API key cannot be empty or contain newlines." });
+  }
+
+  process.env.GEMINI_API_KEY = apiKey;
+
+  let persisted = true;
+  try {
+    await upsertEnvApiKey(resolveEnvPath(), apiKey);
+  } catch {
+    persisted = false;
+  }
+
+  return res.json({ ok: true, persisted });
 });
 
 app.post("/api/generate", async (req, res) => {

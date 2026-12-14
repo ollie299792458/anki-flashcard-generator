@@ -8,7 +8,15 @@ const state = {
 
 const els = {
   banner: document.getElementById("api-key-banner"),
+  openModalBtn: document.getElementById("open-modal-btn"),
   dismissBanner: document.getElementById("dismiss-banner"),
+  modal: document.getElementById("api-key-modal"),
+  modalForm: document.getElementById("api-key-form"),
+  modalInput: document.getElementById("modal-api-key-input"),
+  toggleKeyVisibility: document.getElementById("toggle-key-visibility"),
+  modalError: document.getElementById("modal-error"),
+  skipModalBtn: document.getElementById("skip-modal-btn"),
+  saveApiKeyBtn: document.getElementById("save-api-key-btn"),
   form: document.getElementById("generate-form"),
   wordInput: document.getElementById("word-input"),
   translationInput: document.getElementById("translation-input"),
@@ -243,13 +251,36 @@ function renderResults() {
   renderCards();
 }
 
+function showModalError(message) {
+  els.modalError.textContent = message;
+  els.modalError.classList.remove("hidden");
+}
+
+function clearModalError() {
+  els.modalError.textContent = "";
+  els.modalError.classList.add("hidden");
+}
+
+function openApiKeyModal() {
+  clearModalError();
+  els.modal.classList.remove("hidden");
+  els.modalInput.focus();
+}
+
+function closeApiKeyModal({ showBanner = false } = {}) {
+  els.modal.classList.add("hidden");
+  if (showBanner) {
+    els.banner.classList.remove("hidden");
+  }
+}
+
 async function checkHealth() {
   try {
     const res = await fetch("/api/health");
     if (!res.ok) return;
     const data = await res.json();
     if (!data.hasApiKey) {
-      els.banner.classList.remove("hidden");
+      openApiKeyModal();
     }
   } catch {
     // Ignore transient health check failure
@@ -318,6 +349,62 @@ els.dismissBanner.addEventListener("click", () => {
   els.banner.classList.add("hidden");
 });
 
+els.openModalBtn.addEventListener("click", () => {
+  openApiKeyModal();
+});
+
+els.skipModalBtn.addEventListener("click", () => {
+  closeApiKeyModal({ showBanner: true });
+});
+
+els.toggleKeyVisibility.addEventListener("click", () => {
+  const isPassword = els.modalInput.type === "password";
+  els.modalInput.type = isPassword ? "text" : "password";
+  els.toggleKeyVisibility.textContent = isPassword ? "Hide" : "Show";
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !els.modal.classList.contains("hidden")) {
+    closeApiKeyModal({ showBanner: true });
+  }
+});
+
+els.modalForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  clearModalError();
+
+  const apiKey = els.modalInput.value.trim();
+  if (!apiKey) {
+    showModalError("Please paste your Gemini API key.");
+    return;
+  }
+
+  els.saveApiKeyBtn.disabled = true;
+  els.saveApiKeyBtn.textContent = "Saving...";
+
+  try {
+    const res = await fetch("/api/setup/api-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || "Failed to save API key.");
+    }
+
+    els.modalInput.value = "";
+    els.banner.classList.add("hidden");
+    closeApiKeyModal({ showBanner: false });
+    els.wordInput.focus();
+  } catch (err) {
+    showModalError(err.message);
+  } finally {
+    els.saveApiKeyBtn.disabled = false;
+    els.saveApiKeyBtn.textContent = "Save & Start";
+  }
+});
+
 els.targetPinyinInput.addEventListener("input", (e) => {
   state.targetPinyin = e.target.value;
   renderCards();
@@ -344,11 +431,14 @@ els.form.addEventListener("submit", async (e) => {
   }
 
   setGenerating(true);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45_000);
   try {
     const res = await fetch("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ word, translation, count, difficulty }),
+      signal: controller.signal,
     });
 
     const data = await res.json().catch(() => ({}));
@@ -373,8 +463,13 @@ els.form.addEventListener("submit", async (e) => {
 
     renderResults();
   } catch (err) {
-    showError(err.message);
+    if (err.name === "AbortError") {
+      showError("Request timed out after 45 seconds. Please try again.");
+    } else {
+      showError(err.message);
+    }
   } finally {
+    clearTimeout(timeoutId);
     setGenerating(false);
   }
 });

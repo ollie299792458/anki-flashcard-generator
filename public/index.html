@@ -20,13 +20,17 @@
 
       <div id="api-key-banner" class="banner banner-warning hidden" role="status">
         <div class="banner-content">
-          <strong>GEMINI_API_KEY not detected.</strong>
-          Copy <code>.env.example</code> to <code>.env</code>, add your Gemini API key,
-          and restart the server before generating cards.
+          <strong>GEMINI_API_KEY not configured.</strong>
+          Add your Gemini API key to generate flashcards.
         </div>
-        <button id="dismiss-banner" class="icon-btn" type="button" aria-label="Dismiss notice">
-          ✕
-        </button>
+        <div class="banner-actions">
+          <button id="open-modal-btn" class="btn btn-secondary btn-sm" type="button">
+            Add API Key
+          </button>
+          <button id="dismiss-banner" class="icon-btn" type="button" aria-label="Dismiss notice">
+            ✕
+          </button>
+        </div>
       </div>
 
       <section class="panel form-panel" aria-label="Generate Flashcards">
@@ -154,6 +158,63 @@
         </details>
       </section>
     </main>
+
+    <div
+      id="api-key-modal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      <div class="modal-card">
+        <h2 id="modal-title">Set up your Gemini API Key</h2>
+        <p class="modal-desc">
+          To generate Chinese sentence flashcards, paste a free or paid Gemini API key from
+          <a
+            href="https://aistudio.google.com/apikey"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Google AI Studio</a>.
+        </p>
+
+        <form id="api-key-form" class="modal-form">
+          <div class="field">
+            <label for="modal-api-key-input">Gemini API Key</label>
+            <div class="input-group">
+              <input
+                id="modal-api-key-input"
+                type="password"
+                placeholder="Paste your Gemini API key"
+                autocomplete="off"
+                required
+              />
+              <button
+                id="toggle-key-visibility"
+                class="btn btn-secondary btn-sm"
+                type="button"
+              >
+                Show
+              </button>
+            </div>
+          </div>
+
+          <div id="modal-error" class="banner banner-error hidden" role="alert"></div>
+
+          <p class="modal-note">
+            Saved locally to <code>.env</code> (which is gitignored) and never committed.
+          </p>
+
+          <div class="modal-actions">
+            <button id="skip-modal-btn" class="btn btn-secondary" type="button">
+              Skip for now
+            </button>
+            <button id="save-api-key-btn" class="btn btn-primary" type="submit">
+              Save &amp; Start
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <script type="module" src="/app.js"></script>
   </body>

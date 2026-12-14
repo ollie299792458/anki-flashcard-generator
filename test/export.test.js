@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import JSZip from "jszip";
 import initSqlJs from "sql.js";
 import { buildAnkiTxt } from "../src/export-txt.js";
@@ -181,5 +184,68 @@ test("HTTP API endpoints serve frontend, validate input, and export .txt & .apkg
     assert.ok(parsedZip.file("collection.anki2"));
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("POST /api/setup/api-key configures missing key once and persists to ENV_FILE_PATH", async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const prevEnvPath = process.env.ENV_FILE_PATH;
+  const tempEnvPath = path.join(os.tmpdir(), `flashcard-creator-test-${Date.now()}.env`);
+
+  delete process.env.GEMINI_API_KEY;
+  process.env.ENV_FILE_PATH = tempEnvPath;
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const beforeHealth = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
+    assert.equal(beforeHealth.hasApiKey, false);
+
+    // Reject empty key
+    const emptyRes = await fetch(`${baseUrl}/api/setup/api-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "   " }),
+    });
+    assert.equal(emptyRes.status, 400);
+
+    // Save valid key
+    const saveRes = await fetch(`${baseUrl}/api/setup/api-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "test-demo-key-123" }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveBody = await saveRes.json();
+    assert.deepEqual(saveBody, { ok: true, persisted: true });
+
+    const written = await fs.readFile(tempEnvPath, "utf8");
+    assert.match(written, /^GEMINI_API_KEY=test-demo-key-123\r?\n?$/m);
+
+    const afterHealth = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
+    assert.equal(afterHealth.hasApiKey, true);
+
+    // Reject overwrite once configured
+    const secondRes = await fetch(`${baseUrl}/api/setup/api-key`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "another-key" }),
+    });
+    assert.equal(secondRes.status, 409);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tempEnvPath, { force: true });
+    if (prevKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevKey;
+    }
+    if (prevEnvPath === undefined) {
+      delete process.env.ENV_FILE_PATH;
+    } else {
+      process.env.ENV_FILE_PATH = prevEnvPath;
+    }
   }
 });

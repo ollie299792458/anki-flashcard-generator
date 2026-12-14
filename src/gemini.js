@@ -1,4 +1,31 @@
+import dns from "node:dns";
+dns.setDefaultResultOrder("ipv4first");
 import { GoogleGenAI } from "@google/genai";
+
+const REQUEST_TIMEOUT_MS = 25_000;
+
+function getCandidateModels() {
+  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+  return [...new Set([primary, "gemini-4-hydrogen"])];
+}
+
+function isRetryableFallbackError(err) {
+  const status = err?.status ?? err?.statusCode;
+  if (status === 429 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = String(err?.message ?? "").toLowerCase();
+  return (
+    err?.name === "TimeoutError" ||
+    err?.name === "AbortError" ||
+    err?.name === "RequestTimeoutError" ||
+    msg.includes("503") ||
+    msg.includes("429") ||
+    msg.includes("service_unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("timeout")
+  );
+}
 
 const FLASHCARD_SCHEMA = {
   type: "object",
@@ -93,19 +120,60 @@ export async function generateFlashcards({
     `Difficulty level: ${safeDifficulty}`,
   ].join("\n");
 
-  const ai = new GoogleGenAI({ apiKey });
-
-  const interaction = await ai.interactions.create({
-    model: "gemini-4-hydrogen",
-    store: false,
-    system_instruction: systemInstruction,
-    input,
-    response_format: {
-      type: "text",
-      mime_type: "application/json",
-      schema: FLASHCARD_SCHEMA,
-    },
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { timeout: REQUEST_TIMEOUT_MS },
   });
+
+  const models = getCandidateModels();
+  let interaction = null;
+  let lastError = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const hasMore = i < models.length - 1;
+    try {
+      interaction = await ai.interactions.create(
+        {
+          model,
+          store: false,
+          system_instruction: systemInstruction,
+          input,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: FLASHCARD_SCHEMA,
+          },
+        },
+        {
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          retries: { strategy: "none" },
+        }
+      );
+      break;
+    } catch (err) {
+      lastError = err;
+      if (hasMore && isRetryableFallbackError(err)) {
+        continue;
+      }
+      const wrapped = new Error(
+        `Gemini API request failed (${model}): ${err?.message || "Unknown error"}`
+      );
+      wrapped.statusCode =
+        typeof err?.status === "number" && err.status >= 400 ? err.status : 502;
+      wrapped.code = "GEMINI_UPSTREAM_ERROR";
+      throw wrapped;
+    }
+  }
+
+  if (!interaction) {
+    const wrapped = new Error(
+      `Gemini API request failed: ${lastError?.message || "All models failed"}`
+    );
+    wrapped.statusCode = 502;
+    wrapped.code = "GEMINI_UPSTREAM_ERROR";
+    throw wrapped;
+  }
 
   if (!interaction.output_text) {
     throw new Error("Gemini returned an empty response.");
