@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chinese Anki Flashcard Creator</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <div class="brand-badge">Zero-State Study Studio</div>
+        <h1>Chinese → Anki Flashcards</h1>
+        <p class="subtitle">
+          Enter any Chinese word and its English meaning to generate natural sentence
+          flashcards—double-sided (<strong>ZH → All</strong> &amp; <strong>EN → All</strong>)
+          and ready for additive Anki import.
+        </p>
+      </header>
+
+      <div id="api-key-banner" class="banner banner-warning hidden" role="status">
+        <div class="banner-content">
+          <strong>GEMINI_API_KEY not detected.</strong>
+          Copy <code>.env.example</code> to <code>.env</code>, add your Gemini API key,
+          and restart the server before generating cards.
+        </div>
+        <button id="dismiss-banner" class="icon-btn" type="button" aria-label="Dismiss notice">
+          ✕
+        </button>
+      </div>
+
+      <section class="panel form-panel" aria-label="Generate Flashcards">
+        <form id="generate-form" class="form-grid">
+          <div class="field">
+            <label for="word-input">Chinese Word / Phrase</label>
+            <input
+              id="word-input"
+              name="word"
+              type="text"
+              placeholder="e.g. 习惯 or 沒關係"
+              required
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <label for="translation-input">English Translation</label>
+            <input
+              id="translation-input"
+              name="translation"
+              type="text"
+              placeholder="e.g. habit; to be used to"
+              required
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <label for="count-select">Sentences</label>
+            <select id="count-select" name="count">
+              <option value="3">3 sentences (6 cards)</option>
+              <option value="4" selected>4 sentences (8 cards)</option>
+              <option value="6">6 sentences (12 cards)</option>
+              <option value="8">8 sentences (16 cards)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="difficulty-select">Difficulty</label>
+            <select id="difficulty-select" name="difficulty">
+              <option value="beginner">Beginner (HSK 1–2)</option>
+              <option value="intermediate" selected>Intermediate (HSK 3–4)</option>
+              <option value="advanced">Advanced (HSK 5–6)</option>
+            </select>
+          </div>
+
+          <div class="field field-wide">
+            <label for="deck-input">Anki Deck Name</label>
+            <input
+              id="deck-input"
+              name="deckName"
+              type="text"
+              value="Chinese Flashcards"
+              placeholder="Chinese Flashcards"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="form-actions field-wide">
+            <button id="generate-btn" class="btn btn-primary" type="submit">
+              <span class="btn-spinner hidden" aria-hidden="true"></span>
+              <span class="btn-label">Generate Flashcards</span>
+            </button>
+          </div>
+        </form>
+
+        <div id="error-box" class="banner banner-error hidden" role="alert"></div>
+      </section>
+
+      <section id="results-section" class="results hidden" aria-live="polite">
+        <div class="panel summary-bar">
+          <div class="summary-meta">
+            <div class="target-header">
+              <span id="summary-word" class="summary-word"></span>
+              <span id="summary-badge" class="count-badge"></span>
+            </div>
+            <div class="target-edit-row">
+              <label class="inline-field">
+                <span>Pinyin</span>
+                <input id="target-pinyin-input" type="text" placeholder="Tone-marked pinyin" />
+              </label>
+              <label class="inline-field">
+                <span>Meaning</span>
+                <input id="target-meaning-input" type="text" placeholder="English meaning" />
+              </label>
+            </div>
+          </div>
+
+          <div class="export-actions">
+            <button id="download-apkg-btn" class="btn btn-primary" type="button">
+              Download .apkg
+            </button>
+            <button id="download-txt-btn" class="btn btn-secondary" type="button">
+              Download .txt
+            </button>
+          </div>
+        </div>
+
+        <div id="cards-list" class="cards-list"></div>
+
+        <details class="panel import-guide">
+          <summary>How additive Anki import works</summary>
+          <div class="guide-body">
+            <div class="guide-col">
+              <h3>Option 1: <code>.apkg</code> Package (Recommended)</h3>
+              <p>
+                Double-click the downloaded <code>.apkg</code> file (or use
+                <strong>File → Import</strong> in Anki). It uses a fixed custom note type
+                (<em>Chinese Sentence (Double-Sided)</em>) and a deterministic deck ID for your
+                deck name, so importing new words always adds them into the same deck without
+                overwriting existing cards or creating duplicate note types.
+              </p>
+            </div>
+            <div class="guide-col">
+              <h3>Option 2: <code>.txt</code> Tab-Separated File</h3>
+              <p>
+                Use <strong>File → Import</strong> in Anki and choose the <code>.txt</code>
+                file. Anki reads the embedded <code>#deck</code>, <code>#notetype:Basic</code>,
+                and <code>#html:true</code> headers automatically and appends both card sides
+                (<code>zh-to-en</code> and <code>en-to-zh</code>) directly to your deck.
+              </p>
+            </div>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
