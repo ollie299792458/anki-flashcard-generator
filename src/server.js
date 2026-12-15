@@ -5,7 +5,9 @@ import express from "express";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { generateFlashcards } from "./gemini.js";
+import { generateFlashcards, inferWordPairs } from "./gemini.js";
+import { synthesizeAudio } from "./tts.js";
+import { parseExtraTags } from "./export-utils.js";
 import { buildAnkiTxt } from "./export-txt.js";
 import { buildAnkiApkg } from "./export-apkg.js";
 
@@ -13,7 +15,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "../public");
 
 export const app = express();
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "25mb" }));
 app.use(express.static(PUBLIC_DIR));
 
 function makeSafeFilename(word, ext) {
@@ -31,24 +33,68 @@ function buildContentDisposition(filename) {
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
+function makeExportFilename(data, ext) {
+  const uniqueWords = [...new Set(data.cards.map((c) => c.targetWord).filter(Boolean))];
+  if (uniqueWords.length === 1) {
+    return makeSafeFilename(uniqueWords[0], ext);
+  }
+  if (uniqueWords.length > 1) {
+    return `anki-batch-${uniqueWords.length}-words.${ext}`;
+  }
+  return makeSafeFilename(data.targetWord, ext);
+}
+
+export function parseBatchInput(rawInput) {
+  const parts = String(rawInput ?? "")
+    .split(/[,，\r\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  return parts.map((raw) => {
+    const match = raw.match(/^(.+?)\s*(?:[:：|]|\s+[-=]\s+)\s*(.+)$/);
+    if (match) {
+      const left = match[1].trim();
+      const right = match[2].trim();
+      if (left && right) {
+        const leftHasCjk = /[\u4e00-\u9fff]/.test(left);
+        const rightHasCjk = /[\u4e00-\u9fff]/.test(right);
+        if (!leftHasCjk && rightHasCjk) {
+          return { raw, word: right, translation: left };
+        }
+        return { raw, word: left, translation: right };
+      }
+    }
+    return { raw };
+  });
+}
+
 function validateExportPayload(body) {
   if (!body || typeof body !== "object") {
     return { error: "Request body must be a JSON object." };
   }
-  const targetWord = String(body.targetWord ?? "").trim();
-  if (!targetWord) {
-    return { error: "targetWord is required." };
-  }
+  const topTargetWord = String(body.targetWord ?? "").trim();
+  const topTargetPinyin = String(body.targetPinyin ?? "").trim();
+  const topTargetMeaning = String(body.targetMeaning ?? "").trim();
+
   if (!Array.isArray(body.cards) || body.cards.length === 0) {
     return { error: "At least one card is required for export." };
   }
 
   const cards = body.cards.map((c) => ({
+    targetWord: String(c?.targetWord ?? topTargetWord).trim(),
+    targetPinyin: String(c?.targetPinyin ?? topTargetPinyin).trim(),
+    targetMeaning: String(c?.targetMeaning ?? topTargetMeaning).trim(),
     hanzi: String(c?.hanzi ?? "").trim(),
     pinyin: String(c?.pinyin ?? "").trim(),
     english: String(c?.english ?? "").trim(),
     usage_note: String(c?.usage_note ?? "").trim(),
+    audioBase64: typeof c?.audioBase64 === "string" ? c.audioBase64.trim() : "",
+    audioMimeType: typeof c?.audioMimeType === "string" ? c.audioMimeType.trim() : "",
   }));
+
+  if (cards.some((c) => !c.targetWord)) {
+    return { error: "targetWord is required (either top-level or on every card)." };
+  }
 
   if (cards.some((c) => !c.hanzi || !c.english)) {
     return { error: "Every card must have non-empty hanzi and english fields." };
@@ -57,9 +103,13 @@ function validateExportPayload(body) {
   return {
     data: {
       deckName: String(body.deckName ?? "Chinese Flashcards").trim() || "Chinese Flashcards",
-      targetWord,
-      targetPinyin: String(body.targetPinyin ?? "").trim(),
-      targetMeaning: String(body.targetMeaning ?? "").trim(),
+      targetWord: topTargetWord || cards[0].targetWord,
+      targetPinyin: topTargetPinyin || cards[0].targetPinyin,
+      targetMeaning: topTargetMeaning || cards[0].targetMeaning,
+      extraTags: parseExtraTags(body.extraTags),
+      highlightTarget: body.highlightTarget !== false,
+      includeNotes: body.includeNotes !== false,
+      audioPlacement: body.audioPlacement === "chinese" ? "chinese" : "back",
       cards,
     },
   };
@@ -129,6 +179,51 @@ app.post("/api/setup/api-key", async (req, res) => {
   return res.json({ ok: true, persisted });
 });
 
+app.post("/api/infer-words", async (req, res) => {
+  try {
+    let items;
+    if (typeof req.body?.rawInput === "string") {
+      items = parseBatchInput(req.body.rawInput);
+    } else if (Array.isArray(req.body?.items)) {
+      items = req.body.items
+        .map((item) => ({
+          raw: String(item?.raw ?? "").trim(),
+          word: String(item?.word ?? "").trim(),
+          translation: String(item?.translation ?? "").trim(),
+        }))
+        .filter((item) => item.raw || item.word || item.translation);
+    } else {
+      return res.status(400).json({
+        error: "Provide either 'rawInput' (comma-separated string) or a non-empty 'items' array.",
+      });
+    }
+
+    if (items.length === 0) {
+      return res.status(400).json({
+        error: "Enter at least one Chinese or English word to infer.",
+      });
+    }
+    if (items.length > 20) {
+      return res.status(400).json({
+        error: "Batch limit is 20 words at a time.",
+      });
+    }
+
+    const allowedScripts = new Set(["auto", "simplified", "traditional"]);
+    const script = allowedScripts.has(req.body?.script) ? req.body.script : "auto";
+    const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+
+    const pairs = await inferWordPairs(items, { script, model });
+    return res.json({ pairs });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      error: err.message || "Failed to infer word pairs.",
+      code: err.code || "INFER_ERROR",
+    });
+  }
+});
+
 app.post("/api/generate", async (req, res) => {
   try {
     const word = String(req.body?.word ?? "").trim();
@@ -150,11 +245,22 @@ app.post("/api/generate", async (req, res) => {
       ? req.body.difficulty
       : "intermediate";
 
+    const allowedScripts = new Set(["auto", "simplified", "traditional"]);
+    const script = allowedScripts.has(req.body?.script) ? req.body.script : "auto";
+    const customInstructions =
+      typeof req.body?.customInstructions === "string"
+        ? req.body.customInstructions.trim()
+        : "";
+    const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+
     const result = await generateFlashcards({
       word,
       translation,
       count,
       difficulty,
+      script,
+      customInstructions,
+      model,
     });
 
     return res.json(result);
@@ -167,6 +273,32 @@ app.post("/api/generate", async (req, res) => {
   }
 });
 
+app.post("/api/audio", async (req, res) => {
+  try {
+    const text = String(req.body?.text ?? "").trim();
+    if (!text) {
+      return res.status(400).json({ error: "Text is required for audio synthesis." });
+    }
+    if (text.length > 500) {
+      return res.status(400).json({ error: "Audio text must be 500 characters or fewer." });
+    }
+
+    const provider = req.body?.provider === "gemini" ? "gemini" : "edge";
+    const voice = typeof req.body?.voice === "string" ? req.body.voice.trim() : "";
+    const style = typeof req.body?.style === "string" ? req.body.style.trim() : "";
+    const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+
+    const result = await synthesizeAudio({ text, provider, voice, style, model });
+    return res.json(result);
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({
+      error: err.message || "Failed to generate Chinese audio.",
+      code: err.code || "AUDIO_ERROR",
+    });
+  }
+});
+
 app.post("/api/export/txt", (req, res) => {
   const parsed = validateExportPayload(req.body);
   if (parsed.error) {
@@ -174,7 +306,7 @@ app.post("/api/export/txt", (req, res) => {
   }
 
   const txtContent = buildAnkiTxt(parsed.data);
-  const filename = makeSafeFilename(parsed.data.targetWord, "txt");
+  const filename = makeExportFilename(parsed.data, "txt");
 
   res.setHeader("Content-Type", "text/plain; charset=utf-8");
   res.setHeader("Content-Disposition", buildContentDisposition(filename));
@@ -189,7 +321,7 @@ app.post("/api/export/apkg", async (req, res) => {
 
   try {
     const apkgBuffer = await buildAnkiApkg(parsed.data);
-    const filename = makeSafeFilename(parsed.data.targetWord, "apkg");
+    const filename = makeExportFilename(parsed.data, "apkg");
 
     res.setHeader("Content-Type", "application/octet-stream");
     res.setHeader("Content-Disposition", buildContentDisposition(filename));

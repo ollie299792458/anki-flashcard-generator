@@ -8,7 +8,7 @@ import initSqlJs from "sql.js";
 import { buildAnkiTxt } from "../src/export-txt.js";
 import { buildAnkiApkg, MODEL_ID, NOTE_TYPE_NAME } from "../src/export-apkg.js";
 import { ankiChecksum, deterministicGuid, deterministicIntId } from "../src/export-utils.js";
-import { app } from "../src/server.js";
+import { app, parseBatchInput } from "../src/server.js";
 
 const SAMPLE_PAYLOAD = {
   deckName: "Mandarin Core",
@@ -248,4 +248,303 @@ test("POST /api/setup/api-key configures missing key once and persists to ENV_FI
       process.env.ENV_FILE_PATH = prevEnvPath;
     }
   }
+});
+
+test("parseBatchInput splits comma/newline entries and separates explicit pairs", () => {
+  const parsed = parseBatchInput("习惯, 俯卧时间\n tummy time， 不好意思: excuse me\n hello - 你好");
+  assert.equal(parsed.length, 5);
+  assert.deepEqual(parsed[0], { raw: "习惯" });
+  assert.deepEqual(parsed[1], { raw: "俯卧时间" });
+  assert.deepEqual(parsed[2], { raw: "tummy time" });
+  assert.deepEqual(parsed[3], {
+    raw: "不好意思: excuse me",
+    word: "不好意思",
+    translation: "excuse me",
+  });
+  assert.deepEqual(parsed[4], {
+    raw: "hello - 你好",
+    word: "你好",
+    translation: "hello",
+  });
+});
+
+test("Multi-word batch exports (.txt and .apkg) support per-card targetWord metadata", async () => {
+  const batchPayload = {
+    deckName: "Batch Deck",
+    cards: [
+      {
+        targetWord: "习惯",
+        targetPinyin: "xíguàn",
+        targetMeaning: "habit",
+        hanzi: "每天看书是个好习惯。",
+        pinyin: "Měitiān kànshū shì gè hǎo xíguàn.",
+        english: "Reading every day is a good habit.",
+        usage_note: "Noun usage.",
+      },
+      {
+        targetWord: "俯卧时间",
+        targetPinyin: "fǔ wò shí jiān",
+        targetMeaning: "tummy time",
+        hanzi: "宝宝每天需要俯卧时间。",
+        pinyin: "Bǎobao měitiān xūyào fǔ wò shí jiān.",
+        english: "Babies need tummy time every day.",
+        usage_note: "Infant care term.",
+      },
+    ],
+  };
+
+  // .txt verification
+  const txt = buildAnkiTxt(batchPayload);
+  const rows = txt.trimEnd().split("\n").slice(5);
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /<span class="target-word">习惯<\/span>/);
+  assert.equal(rows[0].split("\t")[2], "chinese zh-to-en 习惯");
+  assert.match(rows[2], /<span class="target-word">俯卧时间<\/span>/);
+  assert.equal(rows[2].split("\t")[2], "chinese zh-to-en 俯卧时间");
+
+  // .apkg verification
+  const apkg = await buildAnkiApkg(batchPayload);
+  const zip = await JSZip.loadAsync(apkg);
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await zip.file("collection.anki2").async("uint8array"));
+  const notes = db.exec("SELECT guid, flds FROM notes ORDER BY id")[0].values;
+  const cards = db.exec("SELECT ord FROM cards")[0].values;
+  db.close();
+
+  assert.equal(notes.length, 2);
+  assert.equal(cards.length, 4);
+  assert.equal(notes[0][0], deterministicGuid("习惯", batchPayload.cards[0].hanzi));
+  assert.equal(notes[1][0], deterministicGuid("俯卧时间", batchPayload.cards[1].hanzi));
+  assert.equal(notes[0][1].split("\x1f")[3], "习惯");
+  assert.equal(notes[1][1].split("\x1f")[3], "俯卧时间");
+});
+
+test("HTTP /api/infer-words validation and batch /api/export endpoints", async () => {
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const emptyInfer = await fetch(`${baseUrl}/api/infer-words`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawInput: "  ,  \n " }),
+    });
+    assert.equal(emptyInfer.status, 400);
+
+    const tooMany = Array.from({ length: 21 }, (_, i) => `word${i + 1}`).join(", ");
+    const overLimit = await fetch(`${baseUrl}/api/infer-words`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawInput: tooMany }),
+    });
+    assert.equal(overLimit.status, 400);
+
+    const batchExportPayload = {
+      deckName: "Batch Deck",
+      cards: [
+        {
+          targetWord: "习惯",
+          targetPinyin: "xíguàn",
+          targetMeaning: "habit",
+          hanzi: "我已经习惯早起了。",
+          pinyin: "Wǒ yǐjīng xíguàn zǎoqǐ le.",
+          english: "I am used to waking up early.",
+          usage_note: "",
+        },
+        {
+          targetWord: "俯卧时间",
+          targetPinyin: "fǔ wò shí jiān",
+          targetMeaning: "tummy time",
+          hanzi: "宝宝需要俯卧时间。",
+          pinyin: "Bǎobao xūyào fǔ wò shí jiān.",
+          english: "Babies need tummy time.",
+          usage_note: "",
+        },
+      ],
+    };
+
+    const txtRes = await fetch(`${baseUrl}/api/export/txt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batchExportPayload),
+    });
+    assert.equal(txtRes.status, 200);
+    assert.match(txtRes.headers.get("content-disposition"), /anki-batch-2-words\.txt/);
+
+    const apkgRes = await fetch(`${baseUrl}/api/export/apkg`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batchExportPayload),
+    });
+    assert.equal(apkgRes.status, 200);
+    assert.match(apkgRes.headers.get("content-disposition"), /anki-batch-2-words\.apkg/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Advanced export options (extraTags, highlightTarget: false, includeNotes: false) apply to .txt, .apkg, and HTTP endpoints", async () => {
+  const advancedPayload = {
+    ...SAMPLE_PAYLOAD,
+    extraTags: "hsk3, parenting hsk3",
+    highlightTarget: false,
+    includeNotes: false,
+  };
+
+  // .txt verification
+  const txt = buildAnkiTxt(advancedPayload);
+  const firstRow = txt.trimEnd().split("\n")[5];
+  const [zhFront, zhBack, zhTags] = firstRow.split("\t");
+  assert.ok(!zhFront.includes('<span class="target-word">'), "Should not highlight when highlightTarget=false");
+  assert.ok(!zhBack.includes("Used as a verb"), "Should omit usage_note when includeNotes=false");
+  assert.equal(zhTags, "chinese zh-to-en 习惯 hsk3 parenting");
+
+  // .apkg verification
+  const apkg = await buildAnkiApkg(advancedPayload);
+  const zip = await JSZip.loadAsync(apkg);
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await zip.file("collection.anki2").async("uint8array"));
+  const noteRow = db.exec("SELECT flds, tags FROM notes ORDER BY id")[0].values[0];
+  db.close();
+
+  const fields = noteRow[0].split("\x1f");
+  assert.ok(!fields[0].includes('<span class="target-word">'));
+  assert.equal(fields[6], "");
+  assert.equal(noteRow[1], " chinese 习惯 hsk3 parenting ");
+
+  // HTTP verification
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const txtRes = await fetch(`${baseUrl}/api/export/txt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(advancedPayload),
+    });
+    assert.equal(txtRes.status, 200);
+    const txtBody = await txtRes.text();
+    assert.match(txtBody, /chinese zh-to-en 习惯 hsk3 parenting/);
+    assert.ok(!txtBody.includes("Used as a verb"));
+
+    const apkgRes = await fetch(`${baseUrl}/api/export/apkg`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(advancedPayload),
+    });
+    assert.equal(apkgRes.status, 200);
+    const apkgZip = await JSZip.loadAsync(new Uint8Array(await apkgRes.arrayBuffer()));
+    const db2 = new SQL.Database(await apkgZip.file("collection.anki2").async("uint8array"));
+    const httpNote = db2.exec("SELECT flds, tags FROM notes ORDER BY id")[0].values[0];
+    db2.close();
+    assert.equal(httpNote[0].split("\x1f")[6], "");
+    assert.equal(httpNote[1], " chinese 习惯 hsk3 parenting ");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("buildAnkiApkg embeds audio media files and [sound:...] tags without changing sfld/csum", async () => {
+  const fakeWavBytes = Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "binary");
+  const fakeAudioBase64 = fakeWavBytes.toString("base64");
+  const card = {
+    ...SAMPLE_PAYLOAD.cards[0],
+    audioBase64: fakeAudioBase64,
+    audioMimeType: "audio/wav",
+  };
+  const expectedGuid = deterministicGuid(SAMPLE_PAYLOAD.targetWord, card.hanzi);
+  const expectedFilename = `zh-${expectedGuid}.wav`;
+
+  // 1. Default placement: "back" (field 2 = Pinyin)
+  const backBuf = await buildAnkiApkg({
+    ...SAMPLE_PAYLOAD,
+    audioPlacement: "back",
+    cards: [card],
+  });
+  const backZip = await JSZip.loadAsync(backBuf);
+  assert.equal(await backZip.file("media").async("string"), JSON.stringify({ 0: expectedFilename }));
+  const mediaBytes = await backZip.file("0").async("nodebuffer");
+  assert.deepEqual(mediaBytes, fakeWavBytes);
+
+  const SQL = await initSqlJs();
+  const dbBack = new SQL.Database(await backZip.file("collection.anki2").async("uint8array"));
+  const backRow = dbBack.exec("SELECT flds, sfld, csum FROM notes")[0].values[0];
+  dbBack.close();
+  const backFields = backRow[0].split("\x1f");
+  assert.ok(!backFields[0].includes("[sound:"));
+  assert.ok(backFields[2].endsWith(`[sound:${expectedFilename}]`));
+  assert.equal(backRow[1], card.hanzi);
+  assert.equal(backRow[2], ankiChecksum(backFields[0]));
+
+  // 2. Placement: "chinese" (field 0 = ChineseSentence)
+  const zhBuf = await buildAnkiApkg({
+    ...SAMPLE_PAYLOAD,
+    audioPlacement: "chinese",
+    cards: [card],
+  });
+  const zhZip = await JSZip.loadAsync(zhBuf);
+  const dbZh = new SQL.Database(await zhZip.file("collection.anki2").async("uint8array"));
+  const zhRow = dbZh.exec("SELECT flds, sfld, csum FROM notes")[0].values[0];
+  dbZh.close();
+  const zhFields = zhRow[0].split("\x1f");
+  assert.ok(zhFields[0].endsWith(`[sound:${expectedFilename}]`));
+  assert.ok(!zhFields[2].includes("[sound:"));
+  assert.equal(zhRow[1], card.hanzi);
+  assert.equal(zhRow[2], ankiChecksum(zhFields[0].replace(` [sound:${expectedFilename}]`, "")));
+
+  // 3. HTTP /api/audio validation + HTTP /api/export/apkg with audio
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const emptyAudio = await fetch(`${baseUrl}/api/audio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "   " }),
+    });
+    assert.equal(emptyAudio.status, 400);
+
+    const apkgRes = await fetch(`${baseUrl}/api/export/apkg`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...SAMPLE_PAYLOAD,
+        audioPlacement: "back",
+        cards: [card],
+      }),
+    });
+    assert.equal(apkgRes.status, 200);
+    const httpZip = await JSZip.loadAsync(new Uint8Array(await apkgRes.arrayBuffer()));
+    assert.equal(await httpZip.file("media").async("string"), JSON.stringify({ 0: expectedFilename }));
+    assert.deepEqual(await httpZip.file("0").async("nodebuffer"), fakeWavBytes);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("buildAnkiApkg embeds MP3 audio media files when audioMimeType is audio/mpeg", async () => {
+  const fakeMp3Bytes = Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00", "binary");
+  const card = {
+    ...SAMPLE_PAYLOAD.cards[0],
+    audioBase64: fakeMp3Bytes.toString("base64"),
+    audioMimeType: "audio/mpeg",
+  };
+  const expectedGuid = deterministicGuid(SAMPLE_PAYLOAD.targetWord, card.hanzi);
+  const expectedFilename = `zh-${expectedGuid}.mp3`;
+
+  const apkgBuf = await buildAnkiApkg({
+    ...SAMPLE_PAYLOAD,
+    audioPlacement: "back",
+    cards: [card],
+  });
+  const zip = await JSZip.loadAsync(apkgBuf);
+  assert.equal(await zip.file("media").async("string"), JSON.stringify({ 0: expectedFilename }));
+  assert.deepEqual(await zip.file("0").async("nodebuffer"), fakeMp3Bytes);
+
+  const SQL = await initSqlJs();
+  const db = new SQL.Database(await zip.file("collection.anki2").async("uint8array"));
+  const row = db.exec("SELECT flds FROM notes")[0].values[0];
+  db.close();
+  assert.ok(row[0].split("\x1f")[2].endsWith(`[sound:${expectedFilename}]`));
 });

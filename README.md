@@ -5,11 +5,13 @@ A zero-state web application that turns any Chinese word and English translation
 ## Features
 
 - **Zero-state design**: No database, accounts, or persisted card history—everything is generated on demand (`store: false` on Gemini Interactions) and exported directly.
+- **Batch upload & auto-inference**: Switch to **Batch List** to paste comma- or newline-separated words (Chinese, English, or pairs like `习惯: habit`), or leave one side blank in **Single Word** mode—missing Chinese/English terms and Pinyin are automatically inferred and presented in an editable review list before generating cards.
 - **First-start API key setup**: If `GEMINI_API_KEY` is not set on startup, a setup modal prompts you for a key (from [Google AI Studio](https://aistudio.google.com/apikey)) and saves it locally to `.env`.
 - **Double-sided cards**: Every sentence produces two cards:
   1. **Chinese → Everything**: Front shows the Chinese sentence with the target word highlighted; Back shows Pinyin, English translation, target word breakdown, and usage note.
   2. **English → Everything**: Front shows the English translation; Back shows the Chinese sentence, Pinyin, target word breakdown, and usage note.
-- **Interactive preview & editing**: Flip cards, switch between `ZH → All` and `EN → All`, edit Hanzi/Pinyin/English/notes inline, or uncheck sentences before exporting.
+- **Interactive preview & editing**: Flip cards, play Mandarin Chinese TTS audio directly in the browser, switch between `ZH → All` and `EN → All`, edit Hanzi/Pinyin/English/notes inline, or uncheck sentences before exporting.
+- **Chinese TTS audio**: Defaults to free, unlimited Mandarin Neural TTS (`msedge-tts` MP3 voices like `zh-CN-XiaoxiaoNeural`), with optional Gemini 3.8 TTS (`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`) in Advanced Settings, and embeds audio clips directly into `.apkg` exports.
 - **Additive Anki imports (`.apkg` & `.txt`)**:
   - **`.apkg`**: Uses a fixed note type (`Chinese Sentence (Double-Sided)`), deterministic deck IDs per deck name, and deterministic note GUIDs so importing new words always appends into the same deck without creating duplicate note types or overwriting existing cards.
   - **`.txt`**: Uses Anki 2.1.54+ `#separator:tab`, `#html:true`, `#deck:...`, and `#notetype:Basic` headers and emits two rows per sentence (`zh-to-en` and `en-to-zh`).

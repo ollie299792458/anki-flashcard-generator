@@ -1,6 +1,7 @@
 import {
   escapeHtml,
   highlightTargetWord,
+  parseExtraTags,
   sanitizeTag,
 } from "./export-utils.js";
 
@@ -45,10 +46,13 @@ export function buildAnkiTxt({
   targetWord = "",
   targetPinyin = "",
   targetMeaning = "",
+  extraTags = [],
+  highlightTarget = true,
+  includeNotes = true,
   cards = [],
 }) {
   const safeDeck = sanitizeHeaderValue(deckName, "Chinese Flashcards");
-  const wordTag = sanitizeTag(targetWord);
+  const normalizedExtraTags = parseExtraTags(extraTags);
 
   const lines = [
     "#separator:tab",
@@ -58,17 +62,19 @@ export function buildAnkiTxt({
     "#tags column:3",
   ];
 
-  const targetBlock = buildTargetSummaryBlock(
-    targetWord,
-    targetPinyin,
-    targetMeaning
-  );
-
   for (const card of cards) {
-    const highlightedHanzi = highlightTargetWord(card.hanzi, targetWord);
+    const cardWord = String(card.targetWord ?? targetWord ?? "").trim();
+    const cardPinyin = String(card.targetPinyin ?? targetPinyin ?? "").trim();
+    const cardMeaning = String(card.targetMeaning ?? targetMeaning ?? "").trim();
+    const wordTag = sanitizeTag(cardWord);
+    const targetBlock = buildTargetSummaryBlock(cardWord, cardPinyin, cardMeaning);
+
+    const highlightedHanzi = highlightTarget
+      ? highlightTargetWord(card.hanzi, cardWord)
+      : escapeHtml(card.hanzi);
     const escapedPinyin = escapeHtml(card.pinyin);
     const escapedEnglish = escapeHtml(card.english);
-    const noteBlock = buildNoteBlock(card.usage_note);
+    const noteBlock = includeNotes ? buildNoteBlock(card.usage_note) : "";
 
     // Row 1: Chinese -> Everything Else
     const zhFront = `<div style="font-size:1.6em;line-height:1.5;">${highlightedHanzi}</div>`;
@@ -80,7 +86,7 @@ export function buildAnkiTxt({
     ]
       .filter(Boolean)
       .join("");
-    const zhTags = `chinese zh-to-en ${wordTag}`;
+    const zhTags = [...new Set(["chinese", "zh-to-en", wordTag, ...normalizedExtraTags])].join(" ");
     lines.push(
       [
         sanitizeField(zhFront),
@@ -99,7 +105,7 @@ export function buildAnkiTxt({
     ]
       .filter(Boolean)
       .join("");
-    const enTags = `chinese en-to-zh ${wordTag}`;
+    const enTags = [...new Set(["chinese", "en-to-zh", wordTag, ...normalizedExtraTags])].join(" ");
     lines.push(
       [
         sanitizeField(enFront),

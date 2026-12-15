@@ -1,8 +1,10 @@
 const state = {
+  mode: "single",
   targetWord: "",
   targetPinyin: "",
   targetMeaning: "",
   deckName: "Chinese Flashcards",
+  reviewItems: [],
   cards: [],
 };
 
@@ -17,21 +19,50 @@ const els = {
   modalError: document.getElementById("modal-error"),
   skipModalBtn: document.getElementById("skip-modal-btn"),
   saveApiKeyBtn: document.getElementById("save-api-key-btn"),
+  modeSingleBtn: document.getElementById("mode-single-btn"),
+  modeBatchBtn: document.getElementById("mode-batch-btn"),
+  modeHint: document.getElementById("mode-hint"),
+  singleInputs: document.getElementById("single-inputs"),
+  batchInputs: document.getElementById("batch-inputs"),
+  batchInput: document.getElementById("batch-input"),
   form: document.getElementById("generate-form"),
   wordInput: document.getElementById("word-input"),
   translationInput: document.getElementById("translation-input"),
   countSelect: document.getElementById("count-select"),
   difficultySelect: document.getElementById("difficulty-select"),
   deckInput: document.getElementById("deck-input"),
+  scriptSelect: document.getElementById("script-select"),
+  modelSelect: document.getElementById("model-select"),
+  extraTagsInput: document.getElementById("extra-tags-input"),
+  audioProviderSelect: document.getElementById("audio-provider-select"),
+  voiceSelect: document.getElementById("voice-select"),
+  audioPlacementSelect: document.getElementById("audio-placement-select"),
+  ttsModelField: document.getElementById("tts-model-field"),
+  ttsModelSelect: document.getElementById("tts-model-select"),
+  customInstructionsInput: document.getElementById("custom-instructions-input"),
+  includeAudioCheckbox: document.getElementById("include-audio-checkbox"),
+  highlightTargetCheckbox: document.getElementById("highlight-target-checkbox"),
+  includeNotesCheckbox: document.getElementById("include-notes-checkbox"),
+  advancedSummaryPill: document.getElementById("advanced-summary-pill"),
   generateBtn: document.getElementById("generate-btn"),
   spinner: document.querySelector("#generate-btn .btn-spinner"),
   btnLabel: document.querySelector("#generate-btn .btn-label"),
   errorBox: document.getElementById("error-box"),
+  reviewSection: document.getElementById("review-section"),
+  reviewBadge: document.getElementById("review-badge"),
+  reviewList: document.getElementById("review-list"),
+  addReviewRowBtn: document.getElementById("add-review-row-btn"),
+  clearReviewBtn: document.getElementById("clear-review-btn"),
+  generateFromReviewBtn: document.getElementById("generate-from-review-btn"),
+  reviewSpinner: document.querySelector("#generate-from-review-btn .btn-spinner"),
+  reviewBtnLabel: document.querySelector("#generate-from-review-btn .btn-label"),
   resultsSection: document.getElementById("results-section"),
   summaryWord: document.getElementById("summary-word"),
   summaryBadge: document.getElementById("summary-badge"),
+  targetEditRow: document.getElementById("target-edit-row"),
   targetPinyinInput: document.getElementById("target-pinyin-input"),
   targetMeaningInput: document.getElementById("target-meaning-input"),
+  generateAllAudioBtn: document.getElementById("generate-all-audio-btn"),
   downloadApkgBtn: document.getElementById("download-apkg-btn"),
   downloadTxtBtn: document.getElementById("download-txt-btn"),
   cardsList: document.getElementById("cards-list"),
@@ -69,44 +100,233 @@ function clearError() {
   els.errorBox.classList.add("hidden");
 }
 
-function setGenerating(loading) {
+function setFormBusy(loading, busyLabel) {
   els.generateBtn.disabled = loading;
   els.spinner.classList.toggle("hidden", !loading);
-  els.btnLabel.textContent = loading ? "Generating..." : "Generate Flashcards";
+  if (loading) {
+    els.btnLabel.textContent = busyLabel || "Generating...";
+  } else {
+    els.btnLabel.textContent =
+      state.mode === "batch" ? "Infer & Review Words" : "Generate Flashcards";
+  }
+}
+
+function setReviewBusy(loading, busyLabel) {
+  els.generateFromReviewBtn.disabled = loading;
+  els.addReviewRowBtn.disabled = loading;
+  els.clearReviewBtn.disabled = loading;
+  els.reviewSpinner.classList.toggle("hidden", !loading);
+  els.reviewBtnLabel.textContent = loading
+    ? busyLabel || "Generating..."
+    : "Generate Flashcards";
+}
+
+function setMode(nextMode) {
+  state.mode = nextMode;
+  clearError();
+  const isBatch = nextMode === "batch";
+  els.modeSingleBtn.classList.toggle("active", !isBatch);
+  els.modeSingleBtn.setAttribute("aria-selected", String(!isBatch));
+  els.modeBatchBtn.classList.toggle("active", isBatch);
+  els.modeBatchBtn.setAttribute("aria-selected", String(isBatch));
+  els.singleInputs.classList.toggle("hidden", isBatch);
+  els.batchInputs.classList.toggle("hidden", !isBatch);
+  els.modeHint.textContent = isBatch
+    ? "Paste comma- or newline-separated words; missing sides are auto-inferred."
+    : "Leave either field blank to auto-infer & review before generating.";
+  setFormBusy(false);
+}
+
+function getUniqueCardWords(cards) {
+  return [...new Set(cards.map((c) => c.targetWord).filter(Boolean))];
 }
 
 function getSelectedCards() {
   return state.cards.filter((c) => c.included);
 }
 
+function getSelectedReviewItems() {
+  return state.reviewItems.filter(
+    (item) => item.included && item.word.trim() && item.translation.trim()
+  );
+}
+
+function updateReviewBadge() {
+  const selected = getSelectedReviewItems().length;
+  const perWord = Number.parseInt(els.countSelect.value, 10) || 4;
+  const totalSentences = selected * perWord;
+  els.reviewBadge.textContent = `${selected} word${selected === 1 ? "" : "s"} × ${perWord} = ${
+    totalSentences * 2
+  } cards`;
+  els.generateFromReviewBtn.disabled = selected === 0;
+}
+
+function formatInferBadge(inferredSide) {
+  if (inferredSide === "english") {
+    return { cls: "infer-badge-english", label: "Inferred EN" };
+  }
+  if (inferredSide === "chinese") {
+    return { cls: "infer-badge-chinese", label: "Inferred ZH" };
+  }
+  return { cls: "infer-badge-none", label: "Provided" };
+}
+
+function renderReviewList() {
+  els.reviewList.innerHTML = "";
+  if (state.reviewItems.length === 0) {
+    els.reviewSection.classList.add("hidden");
+    return;
+  }
+
+  els.reviewSection.classList.remove("hidden");
+  updateReviewBadge();
+
+  state.reviewItems.forEach((item, idx) => {
+    const row = document.createElement("div");
+    row.className = `review-row${item.included ? "" : " excluded"}`;
+    const badge = formatInferBadge(item.inferred_side);
+
+    row.innerHTML = `
+      <input type="checkbox" data-action="toggle-review" ${
+        item.included ? "checked" : ""
+      } aria-label="Include word ${idx + 1}" />
+      <input type="text" data-field="word" value="${escapeHtml(
+        item.word
+      )}" placeholder="Chinese word" aria-label="Chinese word" />
+      <input type="text" data-field="pinyin" value="${escapeHtml(
+        item.pinyin
+      )}" placeholder="Pinyin" aria-label="Pinyin" />
+      <input type="text" data-field="translation" value="${escapeHtml(
+        item.translation
+      )}" placeholder="English meaning" aria-label="English translation" />
+      <span class="infer-badge ${badge.cls}">${badge.label}</span>
+      <button type="button" class="icon-btn" data-action="remove-review" aria-label="Remove word">✕</button>
+    `;
+
+    row.addEventListener("change", (event) => {
+      if (event.target.dataset.action === "toggle-review") {
+        item.included = event.target.checked;
+        renderReviewList();
+      }
+    });
+
+    row.addEventListener("input", (event) => {
+      const field = event.target.dataset.field;
+      if (!field) return;
+      item[field] = event.target.value;
+      updateReviewBadge();
+    });
+
+    row.addEventListener("click", (event) => {
+      if (event.target.dataset.action === "remove-review") {
+        state.reviewItems.splice(idx, 1);
+        renderReviewList();
+      }
+    });
+
+    els.reviewList.appendChild(row);
+  });
+}
+
+let activeAudio = null;
+let playingCardRef = null;
+let audioBatchRunning = false;
+
+function hasValidAudio(card) {
+  return Boolean(card.audioBase64 && card.audioForText === card.hanzi.trim());
+}
+
+function stopActiveAudio() {
+  if (activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
+  }
+  playingCardRef = null;
+}
+
+function playCardAudio(card) {
+  if (!hasValidAudio(card)) return;
+  if (playingCardRef === card && activeAudio) {
+    stopActiveAudio();
+    renderCards();
+    return;
+  }
+  stopActiveAudio();
+  const mime = card.audioMimeType || "audio/wav";
+  const audio = new Audio(`data:${mime};base64,${card.audioBase64}`);
+  activeAudio = audio;
+  playingCardRef = card;
+  audio.addEventListener("ended", () => {
+    if (playingCardRef === card) {
+      playingCardRef = null;
+      activeAudio = null;
+      renderCards();
+    }
+  });
+  audio.addEventListener("error", () => {
+    if (playingCardRef === card) {
+      playingCardRef = null;
+      activeAudio = null;
+      renderCards();
+    }
+    showError("Unable to play audio in this browser.");
+  });
+  renderCards();
+  audio.play().catch(() => {
+    if (playingCardRef === card) {
+      playingCardRef = null;
+      activeAudio = null;
+      renderCards();
+    }
+  });
+}
+
 function updateSummaryBadge() {
-  const selectedCount = getSelectedCards().length;
-  els.summaryBadge.textContent = `${selectedCount} sentence${
+  const selected = getSelectedCards();
+  const selectedCount = selected.length;
+  const uniqueWords = getUniqueCardWords(selected);
+  const wordPrefix =
+    uniqueWords.length > 1 ? `${uniqueWords.length} words · ` : "";
+  els.summaryBadge.textContent = `${wordPrefix}${selectedCount} sentence${
     selectedCount === 1 ? "" : "s"
   } → ${selectedCount * 2} double-sided cards`;
   const noneSelected = selectedCount === 0;
+  const withAudioCount = selected.filter(hasValidAudio).length;
   els.downloadApkgBtn.disabled = noneSelected;
   els.downloadTxtBtn.disabled = noneSelected;
+  if (!audioBatchRunning) {
+    els.generateAllAudioBtn.disabled = noneSelected;
+    els.generateAllAudioBtn.textContent =
+      withAudioCount === selectedCount && selectedCount > 0
+        ? "Regenerate Audio"
+        : "Generate Audio";
+  }
+  els.downloadApkgBtn.textContent =
+    withAudioCount > 0 ? "Download .apkg (with audio)" : "Download .apkg";
 }
 
-function renderVocabHtml() {
-  const wordHtml = `<span class="target-word">${escapeHtml(state.targetWord)}</span>`;
-  const pinyinHtml = state.targetPinyin
-    ? ` <span>(${escapeHtml(state.targetPinyin)})</span>`
-    : "";
-  const meaningHtml = state.targetMeaning
-    ? ` &mdash; ${escapeHtml(state.targetMeaning)}`
-    : "";
+function renderVocabHtml(card) {
+  const word = card.targetWord || state.targetWord;
+  const pinyin = card.targetPinyin ?? state.targetPinyin;
+  const meaning = card.targetMeaning ?? state.targetMeaning;
+  const wordHtml = `<span class="target-word">${escapeHtml(word)}</span>`;
+  const pinyinHtml = pinyin ? ` <span>(${escapeHtml(pinyin)})</span>` : "";
+  const meaningHtml = meaning ? ` &mdash; ${escapeHtml(meaning)}` : "";
   return `<div class="vocab-pill">${wordHtml}${pinyinHtml}${meaningHtml}</div>`;
 }
 
 function renderCardFaceHtml(card) {
-  const highlightedHanzi = highlightTarget(card.hanzi, state.targetWord);
+  const { highlightTarget: shouldHighlight, includeNotes } = getAdvancedSettings();
+  const word = card.targetWord || state.targetWord;
+  const highlightedHanzi = shouldHighlight
+    ? highlightTarget(card.hanzi, word)
+    : escapeHtml(card.hanzi);
   const escapedPinyin = escapeHtml(card.pinyin);
   const escapedEnglish = escapeHtml(card.english);
-  const noteHtml = card.usage_note
-    ? `<div class="usage-note">${escapeHtml(card.usage_note)}</div>`
-    : "";
+  const noteHtml =
+    includeNotes && card.usage_note
+      ? `<div class="usage-note">${escapeHtml(card.usage_note)}</div>`
+      : "";
 
   if (card.previewSide === "zh") {
     const front = `
@@ -120,7 +340,7 @@ function renderCardFaceHtml(card) {
       <div class="face-label">Back</div>
       <div class="pinyin-text">${escapedPinyin}</div>
       <div class="en-text" style="margin-top:6px;">${escapedEnglish}</div>
-      ${renderVocabHtml()}
+      ${renderVocabHtml(card)}
       ${noteHtml}
     `;
   }
@@ -136,7 +356,7 @@ function renderCardFaceHtml(card) {
     <div class="face-label">Back</div>
     <div class="zh-text">${highlightedHanzi}</div>
     <div class="pinyin-text">${escapedPinyin}</div>
-    ${renderVocabHtml()}
+    ${renderVocabHtml(card)}
     ${noteHtml}
   `;
 }
@@ -144,18 +364,35 @@ function renderCardFaceHtml(card) {
 function renderCards() {
   els.cardsList.innerHTML = "";
   updateSummaryBadge();
+  const isBatchResults = getUniqueCardWords(state.cards).length > 1;
 
   state.cards.forEach((card, idx) => {
     const wrapper = document.createElement("article");
     wrapper.className = `flashcard-item${card.included ? "" : " excluded"}`;
+    const wordPill = isBatchResults
+      ? `<span class="card-word-pill">${escapeHtml(card.targetWord)}</span>`
+      : "";
+    const isPlaying = playingCardRef === card;
+    let audioBtnHtml;
+    if (card.audioLoading) {
+      audioBtnHtml = `<button type="button" class="btn btn-secondary btn-sm audio-btn" disabled>Audio...</button>`;
+    } else if (hasValidAudio(card)) {
+      audioBtnHtml = `<button type="button" class="btn btn-secondary btn-sm audio-btn${
+        isPlaying ? " playing" : ""
+      }" data-action="play-audio">${isPlaying ? "■ Stop" : "🔊 Play"}</button>`;
+    } else {
+      audioBtnHtml = `<button type="button" class="btn btn-secondary btn-sm audio-btn" data-action="gen-audio">🔊 Add Audio</button>`;
+    }
 
     wrapper.innerHTML = `
       <div class="card-toolbar">
         <label class="include-toggle">
           <input type="checkbox" data-action="toggle-include" ${card.included ? "checked" : ""} />
           <span>Sentence ${idx + 1}</span>
+          ${wordPill}
         </label>
         <div class="card-controls">
+          ${audioBtnHtml}
           <div class="segmented" role="group" aria-label="Preview card direction">
             <button type="button" data-action="side-zh" class="${
               card.previewSide === "zh" ? "active" : ""
@@ -219,6 +456,10 @@ function renderCards() {
       } else if (action === "toggle-edit") {
         card.editing = !card.editing;
         renderCards();
+      } else if (action === "play-audio") {
+        playCardAudio(card);
+      } else if (action === "gen-audio") {
+        synthesizeSingleCardAudio(card, { autoPlay: true });
       }
     });
 
@@ -233,6 +474,9 @@ function renderCards() {
       const field = event.target.dataset.field;
       if (!field) return;
       card[field] = event.target.value;
+      if (field === "hanzi") {
+        updateSummaryBadge();
+      }
       const faceEl = wrapper.querySelector(".card-face");
       if (faceEl) {
         faceEl.innerHTML = renderCardFaceHtml(card);
@@ -244,11 +488,87 @@ function renderCards() {
 }
 
 function renderResults() {
-  els.summaryWord.textContent = state.targetWord;
-  els.targetPinyinInput.value = state.targetPinyin;
-  els.targetMeaningInput.value = state.targetMeaning;
+  const uniqueWords = getUniqueCardWords(state.cards);
+  const isSingleWord = uniqueWords.length <= 1;
+
+  els.summaryWord.textContent = isSingleWord
+    ? state.targetWord || uniqueWords[0] || ""
+    : `Batch (${uniqueWords.length} words)`;
+  els.targetEditRow.classList.toggle("hidden", !isSingleWord);
+
+  if (isSingleWord) {
+    els.targetPinyinInput.value = state.targetPinyin;
+    els.targetMeaningInput.value = state.targetMeaning;
+  }
+
   els.resultsSection.classList.remove("hidden");
   renderCards();
+}
+
+const VOICE_OPTIONS = {
+  edge: [
+    { value: "zh-CN-XiaoxiaoNeural", label: "Xiaoxiao (Mainland · Warm Female)", short: "Xiaoxiao" },
+    { value: "zh-CN-YunxiNeural", label: "Yunxi (Mainland · Clear Male)", short: "Yunxi" },
+    { value: "zh-CN-XiaoyiNeural", label: "Xiaoyi (Mainland · Lively Female)", short: "Xiaoyi" },
+    { value: "zh-CN-YunjianNeural", label: "Yunjian (Mainland · Steady Male)", short: "Yunjian" },
+    { value: "zh-TW-HsiaoChenNeural", label: "HsiaoChen (Taiwan · Female)", short: "HsiaoChen" },
+    { value: "zh-TW-YunJheNeural", label: "YunJhe (Taiwan · Male)", short: "YunJhe" },
+  ],
+  gemini: [
+    { value: "Kore", label: "Kore (Firm)", short: "Kore" },
+    { value: "Zephyr", label: "Zephyr (Bright)", short: "Zephyr" },
+    { value: "Puck", label: "Puck (Upbeat)", short: "Puck" },
+    { value: "Charon", label: "Charon (Informative)", short: "Charon" },
+    { value: "Aoede", label: "Aoede (Breezy)", short: "Aoede" },
+    { value: "Iapetus", label: "Iapetus (Clear)", short: "Iapetus" },
+    { value: "Sulafat", label: "Sulafat (Warm)", short: "Sulafat" },
+    { value: "Achird", label: "Achird (Friendly)", short: "Achird" },
+  ],
+};
+
+function syncAudioProviderControls() {
+  const provider = els.audioProviderSelect.value === "gemini" ? "gemini" : "edge";
+  const voices = VOICE_OPTIONS[provider];
+  const current = els.voiceSelect.value;
+  els.voiceSelect.innerHTML = voices
+    .map((v) => `<option value="${v.value}">${escapeHtml(v.label)}</option>`)
+    .join("");
+  if (voices.some((v) => v.value === current)) {
+    els.voiceSelect.value = current;
+  } else {
+    els.voiceSelect.value = voices[0].value;
+  }
+  els.ttsModelField.classList.toggle("hidden", provider !== "gemini");
+  updateAdvancedSummaryPill();
+}
+
+function getAdvancedSettings() {
+  const audioProvider = els.audioProviderSelect.value === "gemini" ? "gemini" : "edge";
+  return {
+    deckName: els.deckInput.value.trim() || "Chinese Flashcards",
+    script: els.scriptSelect.value || "auto",
+    model: els.modelSelect.value || "",
+    extraTags: els.extraTagsInput.value.trim(),
+    audioProvider,
+    voice: els.voiceSelect.value || VOICE_OPTIONS[audioProvider][0].value,
+    audioPlacement: els.audioPlacementSelect.value || "back",
+    ttsModel: els.ttsModelSelect.value || "",
+    customInstructions: els.customInstructionsInput.value.trim(),
+    includeAudio: els.includeAudioCheckbox.checked,
+    highlightTarget: els.highlightTargetCheckbox.checked,
+    includeNotes: els.includeNotesCheckbox.checked,
+  };
+}
+
+function updateAdvancedSummaryPill() {
+  const { deckName, script, includeAudio, audioProvider, voice } = getAdvancedSettings();
+  const parts = [`Deck: ${deckName}`];
+  if (script === "simplified") parts.push("Simplified");
+  if (script === "traditional") parts.push("Traditional");
+  const voiceEntry = VOICE_OPTIONS[audioProvider].find((v) => v.value === voice);
+  const shortVoice = voiceEntry ? voiceEntry.short : voice;
+  parts.push(includeAudio ? `Audio: ${shortVoice}` : "Audio: Off");
+  els.advancedSummaryPill.textContent = parts.join(" · ");
 }
 
 function showModalError(message) {
@@ -287,13 +607,193 @@ async function checkHealth() {
   }
 }
 
+async function fetchWithTimeout(url, body, timeoutMs = 45_000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status}).`);
+    }
+    return data;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`);
+    }
+    if (err instanceof TypeError) {
+      throw new Error("Could not reach the local server. Please check that it is running and try again.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function mapGeneratedCards(data, fallbackWord, fallbackMeaning) {
+  const targetWord = data.target_word || fallbackWord;
+  const targetPinyin = data.target_pinyin || "";
+  const targetMeaning = data.target_meaning || fallbackMeaning;
+  return {
+    targetWord,
+    targetPinyin,
+    targetMeaning,
+    cards: (data.cards || []).map((c) => ({
+      targetWord,
+      targetPinyin,
+      targetMeaning,
+      hanzi: c.hanzi || "",
+      pinyin: c.pinyin || "",
+      english: c.english || "",
+      usage_note: c.usage_note || "",
+      audioBase64: "",
+      audioMimeType: "",
+      audioForText: "",
+      audioLoading: false,
+      included: true,
+      previewSide: "zh",
+      flipped: false,
+      editing: false,
+    })),
+  };
+}
+
+async function synthesizeSingleCardAudio(card, { autoPlay = false, voiceOverride } = {}) {
+  const text = card.hanzi.trim();
+  if (!text) return false;
+  const { audioProvider, voice, ttsModel } = getAdvancedSettings();
+  const chosenVoice = voiceOverride || voice;
+
+  card.audioLoading = true;
+  renderCards();
+
+  try {
+    const data = await fetchWithTimeout(
+      "/api/audio",
+      { text, provider: audioProvider, voice: chosenVoice, model: ttsModel },
+      30_000
+    );
+    card.audioBase64 = data.audioBase64 || "";
+    card.audioMimeType = data.mimeType || "audio/mpeg";
+    card.audioForText = text;
+    card.audioLoading = false;
+    renderCards();
+    if (autoPlay && card.audioBase64) {
+      playCardAudio(card);
+    }
+    return true;
+  } catch (err) {
+    card.audioLoading = false;
+    renderCards();
+    showError(err.message);
+    return false;
+  }
+}
+
+async function generateAudioForCards(cards, { force = false } = {}) {
+  const targets = cards.filter(
+    (c) => c.included && c.hanzi.trim() && (force || !hasValidAudio(c))
+  );
+  if (targets.length === 0) return;
+
+  const { voice } = getAdvancedSettings();
+  audioBatchRunning = true;
+  els.generateAllAudioBtn.disabled = true;
+
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const card = targets[i];
+      if (!state.cards.includes(card)) break;
+      els.generateAllAudioBtn.textContent = `Audio ${i + 1} / ${targets.length}...`;
+      const ok = await synthesizeSingleCardAudio(card, { voiceOverride: voice });
+      if (!ok) break;
+    }
+  } finally {
+    audioBatchRunning = false;
+    updateSummaryBadge();
+  }
+}
+
+async function generateFromReviewList() {
+  clearError();
+  const selected = getSelectedReviewItems();
+  if (selected.length === 0) {
+    showError("Keep at least one complete Chinese + English word pair to generate cards.");
+    return;
+  }
+
+  const count = Number.parseInt(els.countSelect.value, 10) || 4;
+  const difficulty = els.difficultySelect.value;
+  const { deckName, script, model, customInstructions } = getAdvancedSettings();
+
+  setReviewBusy(true, `Generating 1 / ${selected.length}...`);
+  const results = [];
+
+  try {
+    for (let idx = 0; idx < selected.length; idx++) {
+      const item = selected[idx];
+      setReviewBusy(
+        true,
+        `Generating ${idx + 1} / ${selected.length}: ${item.word}...`
+      );
+      const data = await fetchWithTimeout("/api/generate", {
+        word: item.word.trim(),
+        translation: item.translation.trim(),
+        count,
+        difficulty,
+        script,
+        customInstructions,
+        model,
+      });
+      const mapped = mapGeneratedCards(data, item.word.trim(), item.translation.trim());
+      if (item.pinyin.trim()) {
+        mapped.targetPinyin = item.pinyin.trim();
+        mapped.cards.forEach((c) => {
+          c.targetPinyin = mapped.targetPinyin;
+        });
+      }
+      results.push(mapped);
+    }
+
+    const allCards = results.flatMap((r) => r.cards);
+    const first = results[0];
+    stopActiveAudio();
+    state.targetWord = first?.targetWord || "";
+    state.targetPinyin = first?.targetPinyin || "";
+    state.targetMeaning = first?.targetMeaning || "";
+    state.deckName = deckName;
+    state.cards = allCards;
+
+    renderResults();
+    els.resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (getAdvancedSettings().includeAudio) {
+      generateAudioForCards(state.cards);
+    }
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    setReviewBusy(false);
+    updateReviewBadge();
+  }
+}
+
 async function exportFile(format) {
   clearError();
-  const selected = getSelectedCards().map(({ hanzi, pinyin, english, usage_note }) => ({
-    hanzi,
-    pinyin,
-    english,
-    usage_note,
+  const selected = getSelectedCards().map((c) => ({
+    targetWord: c.targetWord || state.targetWord,
+    targetPinyin: c.targetPinyin ?? state.targetPinyin,
+    targetMeaning: c.targetMeaning ?? state.targetMeaning,
+    hanzi: c.hanzi,
+    pinyin: c.pinyin,
+    english: c.english,
+    usage_note: c.usage_note,
+    audioBase64: hasValidAudio(c) ? c.audioBase64 : "",
+    audioMimeType: hasValidAudio(c) ? c.audioMimeType : "",
   }));
 
   if (selected.length === 0) {
@@ -301,7 +801,13 @@ async function exportFile(format) {
     return;
   }
 
-  const deckName = els.deckInput.value.trim() || "Chinese Flashcards";
+  const {
+    deckName,
+    extraTags,
+    audioPlacement,
+    highlightTarget: shouldHighlight,
+    includeNotes,
+  } = getAdvancedSettings();
   state.deckName = deckName;
 
   const btn = format === "apkg" ? els.downloadApkgBtn : els.downloadTxtBtn;
@@ -318,6 +824,10 @@ async function exportFile(format) {
         targetWord: state.targetWord,
         targetPinyin: state.targetPinyin,
         targetMeaning: state.targetMeaning,
+        extraTags,
+        audioPlacement,
+        highlightTarget: shouldHighlight,
+        includeNotes,
         cards: selected,
       }),
     });
@@ -330,9 +840,16 @@ async function exportFile(format) {
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    const safeWord = state.targetWord.replace(/[^\p{L}\p{N}_-]+/gu, "-") || "flashcards";
+    const uniqueWords = getUniqueCardWords(selected);
+    const filename =
+      uniqueWords.length > 1
+        ? `anki-batch-${uniqueWords.length}-words.${format}`
+        : `anki-${
+            (uniqueWords[0] || state.targetWord).replace(/[^\p{L}\p{N}_-]+/gu, "-") ||
+            "flashcards"
+          }.${format}`;
     link.href = url;
-    link.download = `anki-${safeWord}.${format}`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -344,6 +861,48 @@ async function exportFile(format) {
     updateSummaryBadge();
   }
 }
+
+els.modeSingleBtn.addEventListener("click", () => setMode("single"));
+els.modeBatchBtn.addEventListener("click", () => setMode("batch"));
+els.deckInput.addEventListener("input", updateAdvancedSummaryPill);
+els.scriptSelect.addEventListener("change", updateAdvancedSummaryPill);
+els.audioProviderSelect.addEventListener("change", syncAudioProviderControls);
+els.voiceSelect.addEventListener("change", updateAdvancedSummaryPill);
+els.includeAudioCheckbox.addEventListener("change", updateAdvancedSummaryPill);
+els.generateAllAudioBtn.addEventListener("click", () => {
+  const allHaveAudio = getSelectedCards().every(hasValidAudio);
+  generateAudioForCards(state.cards, { force: allHaveAudio });
+});
+els.highlightTargetCheckbox.addEventListener("change", () => {
+  if (state.cards.length > 0) renderCards();
+});
+els.includeNotesCheckbox.addEventListener("change", () => {
+  if (state.cards.length > 0) renderCards();
+});
+
+els.countSelect.addEventListener("change", () => {
+  if (state.reviewItems.length > 0) {
+    updateReviewBadge();
+  }
+});
+
+els.addReviewRowBtn.addEventListener("click", () => {
+  state.reviewItems.push({
+    word: "",
+    pinyin: "",
+    translation: "",
+    inferred_side: "none",
+    included: true,
+  });
+  renderReviewList();
+});
+
+els.clearReviewBtn.addEventListener("click", () => {
+  state.reviewItems = [];
+  renderReviewList();
+});
+
+els.generateFromReviewBtn.addEventListener("click", generateFromReviewList);
 
 els.dismissBanner.addEventListener("click", () => {
   els.banner.classList.add("hidden");
@@ -407,11 +966,17 @@ els.modalForm.addEventListener("submit", async (e) => {
 
 els.targetPinyinInput.addEventListener("input", (e) => {
   state.targetPinyin = e.target.value;
+  state.cards.forEach((c) => {
+    c.targetPinyin = state.targetPinyin;
+  });
   renderCards();
 });
 
 els.targetMeaningInput.addEventListener("input", (e) => {
   state.targetMeaning = e.target.value;
+  state.cards.forEach((c) => {
+    c.targetMeaning = state.targetMeaning;
+  });
   renderCards();
 });
 
@@ -419,62 +984,110 @@ els.form.addEventListener("submit", async (e) => {
   e.preventDefault();
   clearError();
 
-  const word = els.wordInput.value.trim();
-  const translation = els.translationInput.value.trim();
   const count = Number.parseInt(els.countSelect.value, 10) || 4;
   const difficulty = els.difficultySelect.value;
-  const deckName = els.deckInput.value.trim() || "Chinese Flashcards";
+  const { deckName, script, model, customInstructions } = getAdvancedSettings();
 
-  if (!word || !translation) {
-    showError("Please enter both a Chinese word and its English translation.");
+  if (state.mode === "batch") {
+    const rawInput = els.batchInput.value.trim();
+    if (!rawInput) {
+      showError("Please enter one or more comma-separated words.");
+      return;
+    }
+
+    setFormBusy(true, "Inferring words...");
+    try {
+      const data = await fetchWithTimeout("/api/infer-words", {
+        rawInput,
+        script,
+        model,
+      });
+      state.reviewItems = (data.pairs || []).map((pair) => ({
+        word: pair.word || "",
+        pinyin: pair.pinyin || "",
+        translation: pair.translation || "",
+        inferred_side: pair.inferred_side || "none",
+        included: true,
+      }));
+      renderReviewList();
+      els.reviewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setFormBusy(false);
+    }
     return;
   }
 
-  setGenerating(true);
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45_000);
-  try {
-    const res = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ word, translation, count, difficulty }),
-      signal: controller.signal,
-    });
+  const word = els.wordInput.value.trim();
+  const translation = els.translationInput.value.trim();
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to generate flashcards.");
-    }
+  if (!word && !translation) {
+    showError("Enter a Chinese word, an English translation, or both.");
+    return;
+  }
 
-    state.targetWord = data.target_word || word;
-    state.targetPinyin = data.target_pinyin || "";
-    state.targetMeaning = data.target_meaning || translation;
-    state.deckName = deckName;
-    state.cards = (data.cards || []).map((c) => ({
-      hanzi: c.hanzi || "",
-      pinyin: c.pinyin || "",
-      english: c.english || "",
-      usage_note: c.usage_note || "",
-      included: true,
-      previewSide: "zh",
-      flipped: false,
-      editing: false,
-    }));
-
-    renderResults();
-  } catch (err) {
-    if (err.name === "AbortError") {
-      showError("Request timed out after 45 seconds. Please try again.");
-    } else {
+  // Only one side provided -> auto-infer the missing side and open Review List
+  if (!word || !translation) {
+    setFormBusy(true, "Inferring translation...");
+    try {
+      const data = await fetchWithTimeout("/api/infer-words", {
+        items: [{ word, translation }],
+        script,
+        model,
+      });
+      state.reviewItems = (data.pairs || []).map((pair) => ({
+        word: pair.word || "",
+        pinyin: pair.pinyin || "",
+        translation: pair.translation || "",
+        inferred_side: pair.inferred_side || "none",
+        included: true,
+      }));
+      renderReviewList();
+      els.reviewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
       showError(err.message);
+    } finally {
+      setFormBusy(false);
     }
+    return;
+  }
+
+  // Both sides provided -> generate directly
+  setFormBusy(true, "Generating...");
+  try {
+    const data = await fetchWithTimeout("/api/generate", {
+      word,
+      translation,
+      count,
+      difficulty,
+      script,
+      customInstructions,
+      model,
+    });
+    const mapped = mapGeneratedCards(data, word, translation);
+    stopActiveAudio();
+    state.targetWord = mapped.targetWord;
+    state.targetPinyin = mapped.targetPinyin;
+    state.targetMeaning = mapped.targetMeaning;
+    state.deckName = deckName;
+    state.cards = mapped.cards;
+    state.reviewItems = [];
+    renderReviewList();
+    renderResults();
+    if (getAdvancedSettings().includeAudio) {
+      generateAudioForCards(state.cards);
+    }
+  } catch (err) {
+    showError(err.message);
   } finally {
-    clearTimeout(timeoutId);
-    setGenerating(false);
+    setFormBusy(false);
   }
 });
 
 els.downloadApkgBtn.addEventListener("click", () => exportFile("apkg"));
 els.downloadTxtBtn.addEventListener("click", () => exportFile("txt"));
 
+setMode("single");
+syncAudioProviderControls();
 checkHealth();

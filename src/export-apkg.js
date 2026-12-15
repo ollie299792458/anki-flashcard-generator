@@ -6,6 +6,7 @@ import {
   deterministicIntId,
   escapeHtml,
   highlightTargetWord,
+  parseExtraTags,
   sanitizeTag,
 } from "./export-utils.js";
 
@@ -344,10 +345,20 @@ export async function buildAnkiApkg({
   targetWord = "",
   targetPinyin = "",
   targetMeaning = "",
+  extraTags = [],
+  highlightTarget = true,
+  includeNotes = true,
+  audioPlacement = "back",
   cards = [],
 }) {
   const SQL = await getSql();
   const db = new SQL.Database();
+  const normalizedExtraTags = parseExtraTags(extraTags);
+  const placeOnChinese = audioPlacement === "chinese";
+  const zip = new JSZip();
+  const mediaManifest = {};
+  const seenMediaFiles = new Set();
+  let mediaIndex = 0;
 
   try {
     createAnkiSchema(db);
@@ -357,7 +368,6 @@ export async function buildAnkiApkg({
     const safeDeckName =
       String(deckName || "Chinese Flashcards").trim() || "Chinese Flashcards";
     const deckId = deterministicIntId(safeDeckName);
-    const wordTag = sanitizeTag(targetWord);
 
     const colStmt = db.prepare(
       `INSERT INTO col (id, crt, mod, scm, ver, dty, usn, ls, conf, models, decks, dconf, tags)
@@ -392,21 +402,52 @@ export async function buildAnkiApkg({
     const baseId = nowMs * 1000;
     cards.forEach((card, index) => {
       const noteId = baseId + index * 10;
-      const highlightedHanzi = highlightTargetWord(card.hanzi, targetWord);
-      const fields = [
-        highlightedHanzi,
-        escapeHtml(card.english),
-        escapeHtml(card.pinyin),
-        escapeHtml(targetWord),
-        escapeHtml(targetPinyin),
-        escapeHtml(targetMeaning),
-        escapeHtml(card.usage_note || ""),
-      ];
-      const flds = fields.join("\x1f");
+      const cardWord = String(card.targetWord ?? targetWord ?? "").trim();
+      const cardPinyin = String(card.targetPinyin ?? targetPinyin ?? "").trim();
+      const cardMeaning = String(card.targetMeaning ?? targetMeaning ?? "").trim();
+      const wordTag = sanitizeTag(cardWord);
+      const highlightedHanzi = highlightTarget
+        ? highlightTargetWord(card.hanzi, cardWord)
+        : escapeHtml(card.hanzi);
       const sfld = String(card.hanzi ?? "").trim();
       const csum = ankiChecksum(highlightedHanzi);
-      const guid = deterministicGuid(targetWord, card.hanzi);
-      const tags = ` chinese ${wordTag} `;
+      const guid = deterministicGuid(cardWord, card.hanzi);
+
+      let chineseField = highlightedHanzi;
+      let pinyinField = escapeHtml(card.pinyin);
+
+      const audioBase64 =
+        typeof card.audioBase64 === "string" ? card.audioBase64.trim() : "";
+      if (audioBase64) {
+        const mime = String(card.audioMimeType ?? "").toLowerCase();
+        const ext = mime.includes("mp3") || mime.includes("mpeg") ? "mp3" : "wav";
+        const filename = `zh-${guid}.${ext}`;
+        if (!seenMediaFiles.has(filename)) {
+          seenMediaFiles.add(filename);
+          zip.file(String(mediaIndex), Buffer.from(audioBase64, "base64"));
+          mediaManifest[String(mediaIndex)] = filename;
+          mediaIndex += 1;
+        }
+        const soundTag = `[sound:${filename}]`;
+        if (placeOnChinese) {
+          chineseField = `${chineseField} ${soundTag}`;
+        } else {
+          pinyinField = `${pinyinField} ${soundTag}`;
+        }
+      }
+
+      const fields = [
+        chineseField,
+        escapeHtml(card.english),
+        pinyinField,
+        escapeHtml(cardWord),
+        escapeHtml(cardPinyin),
+        escapeHtml(cardMeaning),
+        includeNotes ? escapeHtml(card.usage_note || "") : "",
+      ];
+      const flds = fields.join("\x1f");
+      const noteTags = [...new Set(["chinese", wordTag, ...normalizedExtraTags])];
+      const tags = ` ${noteTags.join(" ")} `;
 
       noteStmt.run([
         noteId,
@@ -452,9 +493,8 @@ export async function buildAnkiApkg({
     cardStmt.free();
 
     const sqliteBytes = db.export();
-    const zip = new JSZip();
     zip.file("collection.anki2", sqliteBytes);
-    zip.file("media", "{}");
+    zip.file("media", JSON.stringify(mediaManifest));
     return await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
   } finally {
     db.close();

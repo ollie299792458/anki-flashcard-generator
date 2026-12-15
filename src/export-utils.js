@@ -46,6 +46,26 @@ export function sanitizeTag(str) {
 }
 
 /**
+ * Parses an array or string of user-supplied tags (comma/whitespace-separated)
+ * into deduplicated, Anki-safe tag strings.
+ */
+export function parseExtraTags(input) {
+  const rawList = Array.isArray(input)
+    ? input
+    : String(input ?? "").split(/[\s,，]+/);
+  const tags = [];
+  for (const item of rawList) {
+    const trimmed = String(item ?? "").trim();
+    if (!trimmed) continue;
+    const cleaned = trimmed.replace(/[^\p{L}\p{N}_-]/gu, "");
+    if (cleaned) {
+      tags.push(cleaned);
+    }
+  }
+  return [...new Set(tags)];
+}
+
+/**
  * Computes a deterministic positive 31-bit integer (> 1_000_000_000) from a string.
  * Ensures the same deckName always maps to the same Anki deck ID for additive imports.
  */

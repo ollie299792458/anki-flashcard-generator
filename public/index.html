@@ -34,29 +34,68 @@
       </div>
 
       <section class="panel form-panel" aria-label="Generate Flashcards">
+        <div class="mode-bar">
+          <div class="segmented" role="tablist" aria-label="Input mode">
+            <button
+              id="mode-single-btn"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="active"
+            >
+              Single Word
+            </button>
+            <button
+              id="mode-batch-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+            >
+              Batch List
+            </button>
+          </div>
+          <span id="mode-hint" class="mode-hint">
+            Leave either field blank to auto-infer &amp; review before generating.
+          </span>
+        </div>
+
         <form id="generate-form" class="form-grid">
-          <div class="field">
-            <label for="word-input">Chinese Word / Phrase</label>
-            <input
-              id="word-input"
-              name="word"
-              type="text"
-              placeholder="e.g. 习惯 or 沒關係"
-              required
-              autocomplete="off"
-            />
+          <div id="single-inputs" class="single-inputs field-wide">
+            <div class="field">
+              <label for="word-input">Chinese Word / Phrase</label>
+              <input
+                id="word-input"
+                name="word"
+                type="text"
+                placeholder="e.g. 习惯 or leave blank to infer"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="field">
+              <label for="translation-input">English Translation</label>
+              <input
+                id="translation-input"
+                name="translation"
+                type="text"
+                placeholder="e.g. habit; or leave blank to infer"
+                autocomplete="off"
+              />
+            </div>
           </div>
 
-          <div class="field">
-            <label for="translation-input">English Translation</label>
-            <input
-              id="translation-input"
-              name="translation"
-              type="text"
-              placeholder="e.g. habit; to be used to"
-              required
-              autocomplete="off"
-            />
+          <div id="batch-inputs" class="field field-wide hidden">
+            <label for="batch-input">Words (comma- or newline-separated, max 20)</label>
+            <textarea
+              id="batch-input"
+              name="batchInput"
+              rows="3"
+              placeholder="e.g. 习惯, 俯卧时间, tummy time, 不好意思: excuse me"
+            ></textarea>
+            <span class="field-hint">
+              Enter Chinese words, English words (auto-translated), or pairs like
+              <code>习惯: habit</code>. You will review all pairs before generating cards.
+            </span>
           </div>
 
           <div class="field">
@@ -78,17 +117,112 @@
             </select>
           </div>
 
-          <div class="field field-wide">
-            <label for="deck-input">Anki Deck Name</label>
-            <input
-              id="deck-input"
-              name="deckName"
-              type="text"
-              value="Chinese Flashcards"
-              placeholder="Chinese Flashcards"
-              autocomplete="off"
-            />
-          </div>
+          <details id="advanced-settings" class="advanced-settings field-wide">
+            <summary class="advanced-summary">
+              <span>Advanced Settings</span>
+              <span id="advanced-summary-pill" class="advanced-pill">Deck: Chinese Flashcards</span>
+            </summary>
+
+            <div class="advanced-grid">
+              <div class="field">
+                <label for="deck-input">Anki Deck Name</label>
+                <input
+                  id="deck-input"
+                  name="deckName"
+                  type="text"
+                  value="Chinese Flashcards"
+                  placeholder="Chinese Flashcards"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="field">
+                <label for="script-select">Chinese Script</label>
+                <select id="script-select" name="script">
+                  <option value="auto" selected>Auto (match input)</option>
+                  <option value="simplified">Simplified (简体)</option>
+                  <option value="traditional">Traditional (繁體)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="model-select">Gemini Model</label>
+                <select id="model-select" name="model">
+                  <option value="" selected>Auto (Fastest)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+                  <option value="gemini-4-neon">Gemini 4 Neon</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="extra-tags-input">Extra Anki Tags</label>
+                <input
+                  id="extra-tags-input"
+                  name="extraTags"
+                  type="text"
+                  placeholder="e.g. hsk3 parenting"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="field">
+                <label for="audio-provider-select">Audio Provider</label>
+                <select id="audio-provider-select" name="audioProvider">
+                  <option value="edge" selected>Edge Neural TTS (Free, Unlimited MP3)</option>
+                  <option value="gemini">Gemini 3.8 TTS (API Quota, WAV)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="voice-select">Audio Voice</label>
+                <select id="voice-select" name="voice"></select>
+              </div>
+
+              <div class="field">
+                <label for="audio-placement-select">Anki Audio Placement</label>
+                <select id="audio-placement-select" name="audioPlacement">
+                  <option value="back" selected>On answer reveal (Back of both)</option>
+                  <option value="chinese">With Chinese (Front of ZH, Back of EN)</option>
+                </select>
+              </div>
+
+              <div id="tts-model-field" class="field hidden">
+                <label for="tts-model-select">Gemini TTS Model</label>
+                <select id="tts-model-select" name="ttsModel">
+                  <option value="" selected>Auto (Flash TTS → Flash-Lite)</option>
+                  <option value="gemini-3.8-flash-tts">Gemini 3.8 Flash TTS (Higher quality)</option>
+                  <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash-Lite TTS (Faster)</option>
+                </select>
+              </div>
+
+              <div class="field field-wide">
+                <label for="custom-instructions-input">Custom Prompt Guidance (optional)</label>
+                <input
+                  id="custom-instructions-input"
+                  name="customInstructions"
+                  type="text"
+                  placeholder="e.g. conversational tone, keep sentences short"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="checkbox-row field-wide">
+                <label class="include-toggle">
+                  <input id="include-audio-checkbox" type="checkbox" checked />
+                  <span>Auto-generate Chinese audio</span>
+                </label>
+                <label class="include-toggle">
+                  <input id="highlight-target-checkbox" type="checkbox" checked />
+                  <span>Highlight target word</span>
+                </label>
+                <label class="include-toggle">
+                  <input id="include-notes-checkbox" type="checkbox" checked />
+                  <span>Include usage notes</span>
+                </label>
+              </div>
+            </div>
+          </details>
 
           <div class="form-actions field-wide">
             <button id="generate-btn" class="btn btn-primary" type="submit">
@@ -101,6 +235,35 @@
         <div id="error-box" class="banner banner-error hidden" role="alert"></div>
       </section>
 
+      <section id="review-section" class="panel review-section hidden" aria-live="polite">
+        <div class="review-header">
+          <div>
+            <h2>Review Words Before Generating</h2>
+            <p class="review-subtitle">
+              Edit any inferred Chinese, Pinyin, or English meaning, then generate flashcards.
+            </p>
+          </div>
+          <span id="review-badge" class="count-badge"></span>
+        </div>
+
+        <div id="review-list" class="review-list"></div>
+
+        <div class="review-footer">
+          <div class="review-secondary-actions">
+            <button id="add-review-row-btn" class="btn btn-secondary btn-sm" type="button">
+              + Add Word
+            </button>
+            <button id="clear-review-btn" class="btn btn-secondary btn-sm" type="button">
+              Clear
+            </button>
+          </div>
+          <button id="generate-from-review-btn" class="btn btn-primary" type="button">
+            <span class="btn-spinner hidden" aria-hidden="true"></span>
+            <span class="btn-label">Generate Flashcards</span>
+          </button>
+        </div>
+      </section>
+
       <section id="results-section" class="results hidden" aria-live="polite">
         <div class="panel summary-bar">
           <div class="summary-meta">
@@ -108,7 +271,7 @@
               <span id="summary-word" class="summary-word"></span>
               <span id="summary-badge" class="count-badge"></span>
             </div>
-            <div class="target-edit-row">
+            <div id="target-edit-row" class="target-edit-row">
               <label class="inline-field">
                 <span>Pinyin</span>
                 <input id="target-pinyin-input" type="text" placeholder="Tone-marked pinyin" />
@@ -121,6 +284,9 @@
           </div>
 
           <div class="export-actions">
+            <button id="generate-all-audio-btn" class="btn btn-secondary" type="button">
+              Generate Audio
+            </button>
             <button id="download-apkg-btn" class="btn btn-primary" type="button">
               Download .apkg
             </button>
@@ -139,8 +305,9 @@
               <h3>Option 1: <code>.apkg</code> Package (Recommended)</h3>
               <p>
                 Double-click the downloaded <code>.apkg</code> file (or use
-                <strong>File → Import</strong> in Anki). It uses a fixed custom note type
-                (<em>Chinese Sentence (Double-Sided)</em>) and a deterministic deck ID for your
+                <strong>File → Import</strong> in Anki). It embeds all generated Chinese audio
+                clips directly, uses a fixed custom note type
+                (<em>Chinese Sentence (Double-Sided)</em>), and assigns a deterministic deck ID for your
                 deck name, so importing new words always adds them into the same deck without
                 overwriting existing cards or creating duplicate note types.
               </p>
@@ -149,7 +316,8 @@
               <h3>Option 2: <code>.txt</code> Tab-Separated File</h3>
               <p>
                 Use <strong>File → Import</strong> in Anki and choose the <code>.txt</code>
-                file. Anki reads the embedded <code>#deck</code>, <code>#notetype:Basic</code>,
+                file (text-only; audio is embedded in <code>.apkg</code>). Anki reads the embedded
+                <code>#deck</code>, <code>#notetype:Basic</code>,
                 and <code>#html:true</code> headers automatically and appends both card sides
                 (<code>zh-to-en</code> and <code>en-to-zh</code>) directly to your deck.
               </p>
